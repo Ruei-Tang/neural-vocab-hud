@@ -26,8 +26,8 @@ os.makedirs(CACHE_DIR, exist_ok=True)
 DB_PATH = os.path.join(DATA_DIR, "vocab_60.db")
 BUNDLED_DB_PATH = os.path.join(BASE_DIR, "assets", "vocab_60.db")
 
-VOICE_EN = "en-US-JennyNeural"
-VOICE_ZH = "zh-CN-XiaoxiaoNeural"
+VOICE_MAIN = "zh-CN-XiaoxiaoNeural"
+SPEECH_RATE = "-20%"  # 80% 語速
 
 # --- 科幻戰術 HUD 配色盤 (Sci-Fi Tactical Palette) ---
 BG_VOID = "#070B14"        # 深空主背景
@@ -194,7 +194,7 @@ class SciFiVocabMobileApp:
         except Exception:
             pass
 
-    async def _play_text(self, text: str, voice: str = VOICE_EN, rate: str = "-15%"):
+    async def _play_text(self, text: str, voice: str = VOICE_MAIN, rate: str = SPEECH_RATE):
         if not text:
             return
         self.play_seq += 1
@@ -250,7 +250,7 @@ class SciFiVocabMobileApp:
             bgcolor="#04070D",
             border=ft.Border.all(1, CYAN_NEON),
             border_radius=6,
-            padding=ft.Padding.symmetric(horizontal=10, vertical=5),
+            padding=ft.Padding.symmetric(horizontal=10, vertical=4),
             content=ft.Row(
                 alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
                 controls=[
@@ -266,11 +266,11 @@ class SciFiVocabMobileApp:
             ),
         )
 
-        # 2. 兩行精簡控制艙（不佔高度，讓一屏完整顯示解析）
+        # 2. 兩行精簡控制艙
         self.start_unit_tf = ft.TextField(
             value="1",
-            width=48,
-            height=34,
+            width=46,
+            height=32,
             text_size=12,
             text_align=ft.TextAlign.CENTER,
             keyboard_type=ft.KeyboardType.NUMBER,
@@ -282,8 +282,8 @@ class SciFiVocabMobileApp:
         )
         self.end_unit_tf = ft.TextField(
             value="60",
-            width=48,
-            height=34,
+            width=46,
+            height=32,
             text_size=12,
             text_align=ft.TextAlign.CENTER,
             keyboard_type=ft.KeyboardType.NUMBER,
@@ -343,9 +343,9 @@ class SciFiVocabMobileApp:
             bgcolor=BG_PANEL,
             border=ft.Border.all(1, BORDER_DIM),
             border_radius=8,
-            padding=ft.Padding.symmetric(horizontal=10, vertical=6),
+            padding=ft.Padding.symmetric(horizontal=10, vertical=5),
             content=ft.Column(
-                spacing=6,
+                spacing=5,
                 controls=[
                     ft.Row(
                         spacing=6,
@@ -370,7 +370,7 @@ class SciFiVocabMobileApp:
                                         content="📊 弱點",
                                         bgcolor="#1E3A5F",
                                         color=CYAN_NEON,
-                                        height=32,
+                                        height=30,
                                         style=ft.ButtonStyle(padding=ft.Padding.symmetric(horizontal=10, vertical=0)),
                                         on_click=self._open_weak_view,
                                     ),
@@ -378,7 +378,7 @@ class SciFiVocabMobileApp:
                                         content="↺ 重置",
                                         bgcolor=BG_BTN,
                                         color=TEXT_MAIN,
-                                        height=32,
+                                        height=30,
                                         style=ft.ButtonStyle(padding=ft.Padding.symmetric(horizontal=10, vertical=0)),
                                         on_click=self._ask_reset_weights,
                                     ),
@@ -426,10 +426,10 @@ class SciFiVocabMobileApp:
             bgcolor=BG_CARD,
             border=ft.Border.all(1, CYAN_NEON),
             border_radius=8,
-            padding=ft.Padding.symmetric(horizontal=12, vertical=8),
+            padding=ft.Padding.symmetric(horizontal=12, vertical=7),
             content=ft.Column(
                 horizontal_alignment=ft.CrossAxisAlignment.CENTER,
-                spacing=6,
+                spacing=5,
                 controls=[
                     ft.Row(
                         alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
@@ -444,7 +444,7 @@ class SciFiVocabMobileApp:
                         ],
                     ),
                     ft.Container(
-                        padding=ft.Padding.symmetric(vertical=4),
+                        padding=ft.Padding.symmetric(vertical=3),
                         alignment=ft.Alignment.CENTER,
                         content=self.question_txt,
                     ),
@@ -456,7 +456,7 @@ class SciFiVocabMobileApp:
                                 bgcolor="#0F766E",
                                 color="#FFFFFF",
                                 expand=True,
-                                height=36,
+                                height=34,
                                 style=ft.ButtonStyle(padding=ft.Padding.symmetric(horizontal=4, vertical=0)),
                                 on_click=self._on_play_word_click,
                             ),
@@ -465,7 +465,7 @@ class SciFiVocabMobileApp:
                                 bgcolor="#1D4ED8",
                                 color="#FFFFFF",
                                 expand=True,
-                                height=36,
+                                height=34,
                                 style=ft.ButtonStyle(padding=ft.Padding.symmetric(horizontal=4, vertical=0)),
                                 on_click=self._on_play_sentence_click,
                             ),
@@ -474,7 +474,7 @@ class SciFiVocabMobileApp:
                                 bgcolor=CYAN_NEON,
                                 color="#04070D",
                                 expand=True,
-                                height=36,
+                                height=34,
                                 style=ft.ButtonStyle(padding=ft.Padding.symmetric(horizontal=4, vertical=0)),
                                 on_click=lambda _: self.next_question(),
                             ),
@@ -498,7 +498,7 @@ class SciFiVocabMobileApp:
                 bgcolor=BG_BTN,
                 border=ft.Border.all(1, BORDER_DIM),
                 border_radius=8,
-                padding=ft.Padding.symmetric(horizontal=12, vertical=9),
+                padding=ft.Padding.symmetric(horizontal=12, vertical=8),
                 alignment=ft.Alignment.CENTER_LEFT,
                 ink=True,
                 on_click=lambda _, i=idx: self.page.run_task(self._on_select_option, i),
@@ -508,39 +508,59 @@ class SciFiVocabMobileApp:
             self.option_containers.append(box)
 
         opts_col = ft.Column(
-            spacing=6,
+            spacing=5,
             horizontal_alignment=ft.CrossAxisAlignment.STRETCH,
             controls=self.option_containers,
         )
 
-        # 6. 戰術解析與拼讀強化終端（橫向撐滿，一屏內直接顯示）
+        # 6. 戰術解析與拼讀強化終端（放大字體＋分色分層）
         self.feedback_title_txt = ft.Text(
             "▶ AWAITING INPUT // 點擊上方選項作答",
             color=TEXT_DIM,
-            size=12,
+            size=14,
             weight=ft.FontWeight.BOLD,
         )
-        self.detail_txt = ft.Text(
+        self.detail_word_txt = ft.Text(
             "",
             color=AMBER_HUD,
-            size=13,
-            weight=ft.FontWeight.W_600,
+            size=16,
+            weight=ft.FontWeight.BOLD,
+            visible=False,
+        )
+        self.detail_en_txt = ft.Text(
+            "",
+            color="#FFFFFF",
+            size=15,
+            weight=ft.FontWeight.W_500,
+            visible=False,
+        )
+        self.detail_zh_txt = ft.Text(
+            "",
+            color=TEXT_MAIN,
+            size=15,
+            weight=ft.FontWeight.W_500,
+            visible=False,
         )
         fb_panel = ft.Container(
             bgcolor=BG_PANEL,
             border=ft.Border.all(1, BORDER_DIM),
             border_radius=8,
-            padding=ft.Padding.symmetric(horizontal=12, vertical=8),
+            padding=ft.Padding.symmetric(horizontal=12, vertical=10),
             alignment=ft.Alignment.CENTER_LEFT,
             content=ft.Column(
                 spacing=4,
                 horizontal_alignment=ft.CrossAxisAlignment.STRETCH,
-                controls=[self.feedback_title_txt, self.detail_txt],
+                controls=[
+                    self.feedback_title_txt,
+                    self.detail_word_txt,
+                    self.detail_en_txt,
+                    self.detail_zh_txt,
+                ],
             ),
         )
 
         self.quiz_view = ft.Column(
-            spacing=6,
+            spacing=5,
             horizontal_alignment=ft.CrossAxisAlignment.STRETCH,
             controls=[
                 header_bar,
@@ -660,7 +680,7 @@ class SciFiVocabMobileApp:
                                     height=34,
                                     width=48,
                                     style=ft.ButtonStyle(padding=ft.Padding.all(0)),
-                                    on_click=lambda _, w=word_str: self.page.run_task(self._play_text, w, VOICE_EN, "-15%"),
+                                    on_click=lambda _, w=word_str: self.page.run_task(self._play_text, w),
                                 ),
                             ],
                         ),
@@ -819,14 +839,16 @@ class SciFiVocabMobileApp:
 
         self.feedback_title_txt.value = "▶ AWAITING INPUT // 點擊上方選項作答"
         self.feedback_title_txt.color = TEXT_DIM
-        self.detail_txt.value = ""
+        self.detail_word_txt.visible = False
+        self.detail_en_txt.visible = False
+        self.detail_zh_txt.visible = False
         self.page.update()
 
         if self.auto_play_sw.value:
             if self.current_direction in ("EN_TO_ZH", "AUDIO_TO_ZH"):
-                self.page.run_task(self._play_text, self.current_item["word"], VOICE_EN, "-15%")
+                self.page.run_task(self._play_text, self.current_item["word"])
             else:
-                self.page.run_task(self._play_text, self.current_item["zh_meaning"], VOICE_ZH, "-5%")
+                self.page.run_task(self._play_text, self.current_item["zh_meaning"])
 
     async def _on_select_option(self, idx: int):
         if self.answered_current or idx >= len(self.current_options):
@@ -859,25 +881,32 @@ class SciFiVocabMobileApp:
             self.feedback_title_txt.color = RED_ALERT
 
         clean_spell = self.current_item["spelling"].strip("[] ")
-        self.detail_txt.value = (
-            f"{self.current_item['word']}  [ {clean_spell} ]  ➔  {self.current_item['zh_meaning']}\n"
-            f"EN: {self.current_item['en_sentence']}\n"
-            f"ZH: {self.current_item['zh_sentence']}"
-        )
+        self.detail_word_txt.value = f"{self.current_item['word']}  [ {clean_spell} ]  ➔  {self.current_item['zh_meaning']}"
+        self.detail_en_txt.value = f"EN: {self.current_item['en_sentence']}"
+        self.detail_zh_txt.value = f"ZH: {self.current_item['zh_sentence']}"
+        self.detail_word_txt.visible = True
+        self.detail_en_txt.visible = True
+        self.detail_zh_txt.visible = True
+
         self.weight_txt.value = f"W: {new_weight:.1f}x"
         self.weight_txt.color = RED_ALERT if new_weight >= 4.0 else AMBER_HUD
         self.page.update()
 
-        if self.auto_play_sw.value and self.current_direction == "ZH_TO_EN":
-            await self._play_text(self.current_item["word"], VOICE_EN, "-15%")
+        if self.auto_play_sw.value:
+            combo_text = (
+                f"{self.current_item['word']}。 "
+                f"{self.current_item['en_sentence']}。 "
+                f"{self.current_item['zh_sentence']}"
+            )
+            await self._play_text(combo_text)
 
     async def _on_play_word_click(self, _):
         if self.current_item:
-            await self._play_text(self.current_item["word"], VOICE_EN, "-15%")
+            await self._play_text(self.current_item["word"])
 
     async def _on_play_sentence_click(self, _):
         if self.current_item:
-            await self._play_text(self.current_item["en_sentence"], VOICE_EN, "-10%")
+            await self._play_text(self.current_item["en_sentence"])
 
 
 def main(page: ft.Page):
