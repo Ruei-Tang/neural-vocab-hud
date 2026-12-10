@@ -1,7 +1,6 @@
 import os
 import hashlib
 import random
-import re
 import shutil
 import sqlite3
 import traceback
@@ -27,6 +26,9 @@ os.makedirs(CACHE_DIR, exist_ok=True)
 DB_PATH = os.path.join(DATA_DIR, "vocab_60.db")
 BUNDLED_DB_PATH = os.path.join(BASE_DIR, "assets", "vocab_60.db")
 
+VOICE_EN = "en-US-JennyNeural"
+VOICE_ZH = "zh-CN-XiaoxiaoNeural"
+
 # --- 科幻戰術 HUD 配色盤 (Sci-Fi Tactical Palette) ---
 BG_VOID = "#070B14"        # 深空主背景
 BG_PANEL = "#0D1526"       # 裝甲卡片面板
@@ -44,7 +46,7 @@ TEXT_DIM = "#7F9CF5"       # 戰術副標文字
 
 
 class VocabDatabase:
-    """管理 60 單元純淨化題庫與錯誤加權記憶的 SQLite 資料庫"""
+    """管理 60 單元題庫與錯誤加權記憶的 SQLite 資料庫"""
 
     def __init__(self, db_path=DB_PATH):
         self.db_path = db_path
@@ -75,123 +77,6 @@ class VocabDatabase:
                 )
             """)
             conn.commit()
-
-    def import_txt_files(self, file_paths):
-        """批次解析選擇的「科學記憶 7 行小寫版」TXT 檔案並寫入/更新題庫"""
-        if not file_paths:
-            return 0, 0
-
-        imported_units = 0
-        imported_words = 0
-
-        with sqlite3.connect(self.db_path) as conn:
-            for idx, filepath in enumerate(sorted(file_paths), start=1):
-                if not filepath or not os.path.exists(filepath):
-                    continue
-                filename = os.path.basename(filepath)
-                match = re.search(r"(\d+)", filename)
-                unit_num = int(match.group(1)) if match else idx
-
-                words_data = self._parse_7line_file(filepath, unit_num)
-                if words_data:
-                    imported_units += 1
-                    for item in words_data:
-                        conn.execute("""
-                            INSERT INTO vocab (unit, word, spelling, zh_meaning, en_sentence, zh_sentence)
-                            VALUES (?, ?, ?, ?, ?, ?)
-                            ON CONFLICT(unit, word) DO UPDATE SET
-                                spelling=excluded.spelling,
-                                zh_meaning=excluded.zh_meaning,
-                                en_sentence=excluded.en_sentence,
-                                zh_sentence=excluded.zh_sentence
-                        """, (
-                            item["unit"],
-                            item["word"],
-                            item["spelling"],
-                            item["zh_meaning"],
-                            item["en_sentence"],
-                            item["zh_sentence"],
-                        ))
-                        imported_words += 1
-            conn.commit()
-        return imported_units, imported_words
-
-    def _clean_line1_zh_en(self, line1):
-        zh_match = re.match(r"^([^\x00-\x7F]+)", line1.strip())
-        if not zh_match:
-            return "", ""
-
-        zh_raw = zh_match.group(1)
-        zh_meaning = re.sub(r"[。、，,：:；;！!？?\s]+$", "", zh_raw).strip()
-        zh_meaning = re.sub(r"[a-zA-Z]", "", zh_meaning).strip()
-
-        en_raw = line1[zh_match.end():].strip()
-        en_raw = re.sub(r"^[\s。、，,：:；;.]+", "", en_raw)
-        en_parts = [p.strip() for p in re.split(r"[.。、,，;；]+", en_raw) if p.strip()]
-        if not en_parts:
-            return zh_meaning, ""
-
-        word = re.sub(r"[^\x00-\x7F]", "", en_parts[0]).strip()
-        return zh_meaning, word
-
-    def _clean_line2_spelling(self, line2, word):
-        parts = [p.strip() for p in re.split(r"[.。、；;]+", line2) if p.strip()]
-        if len(parts) >= 2:
-            if parts[-1].lower().replace(" ", "") == word.lower().replace(" ", ""):
-                spelling = " ".join(parts[:-1]).strip()
-            else:
-                spelling = parts[0]
-        else:
-            comma_parts = [p.strip() for p in line2.split(",") if p.strip()]
-            if len(comma_parts) > 1 and comma_parts[-1].lower() == word.lower():
-                spelling = ", ".join(comma_parts[:-1]).strip()
-            else:
-                spelling = line2.strip()
-
-        spelling = re.sub(r"[^\x00-\x7F]", "", spelling).strip(" .、,，[]")
-        return spelling.lower()
-
-    def _parse_7line_file(self, filepath, unit_num):
-        with open(filepath, "r", encoding="utf-8", errors="ignore") as f:
-            raw_lines = [line.strip() for line in f if line.strip()]
-
-        results = []
-        i = 0
-        n = len(raw_lines)
-
-        while i + 6 < n:
-            line1 = raw_lines[i]
-
-            if any(k in line1 for k in ["總複習", "亂序", "搶答測驗", "Review", "Quiz"]):
-                break
-
-            has_zh = bool(re.search(r"[\u4e00-\u9fff]", line1))
-            has_en = bool(re.search(r"[a-zA-Z]", line1))
-            if not (has_zh and has_en):
-                i += 1
-                continue
-
-            zh_meaning, word = self._clean_line1_zh_en(line1)
-            if not zh_meaning or not word:
-                i += 1
-                continue
-
-            line2 = raw_lines[i + 1]
-            line4 = raw_lines[i + 3]
-            line5 = raw_lines[i + 4]
-            spelling = self._clean_line2_spelling(line2, word)
-
-            results.append({
-                "unit": unit_num,
-                "word": word,
-                "spelling": spelling,
-                "zh_meaning": zh_meaning,
-                "en_sentence": line4,
-                "zh_sentence": line5,
-            })
-            i += 7
-
-        return results
 
     def load_sample_data_if_empty(self):
         with sqlite3.connect(self.db_path) as conn:
@@ -233,6 +118,17 @@ class VocabDatabase:
             rows = conn.execute("SELECT * FROM vocab WHERE word != '' AND zh_meaning != ''").fetchall()
             return [dict(r) for r in rows]
 
+    def get_weak_words(self, limit=100):
+        with sqlite3.connect(self.db_path) as conn:
+            conn.row_factory = sqlite3.Row
+            rows = conn.execute("""
+                SELECT * FROM vocab
+                WHERE wrong_count > 0
+                ORDER BY wrong_count DESC, weight DESC, unit ASC
+                LIMIT ?
+            """, (limit,)).fetchall()
+            return [dict(r) for r in rows]
+
     def update_weight(self, vocab_id, is_correct):
         with sqlite3.connect(self.db_path) as conn:
             row = conn.execute("SELECT weight, wrong_count FROM vocab WHERE id = ?", (vocab_id,)).fetchone()
@@ -265,7 +161,7 @@ class SciFiVocabMobileApp:
         self.page.title = "NEURAL VOCAB HUD // CORE-60"
         self.page.bgcolor = BG_VOID
         self.page.theme_mode = ft.ThemeMode.DARK
-        self.page.padding = ft.Padding.symmetric(horizontal=12, vertical=10)
+        self.page.padding = ft.Padding.all(0)
         self.page.scroll = ft.ScrollMode.AUTO
 
         self.db = VocabDatabase()
@@ -277,10 +173,10 @@ class SciFiVocabMobileApp:
         self.current_direction = "EN_TO_ZH"
         self.answered_current = False
         self.current_options = []
+        self.play_seq = 0
 
         self.audio_player = fta.Audio(autoplay=True, volume=1.0)
         self.page.services.append(self.audio_player)
-        self.file_picker = ft.FilePicker()
 
         self._build_ui()
         self._refresh_db_status()
@@ -291,10 +187,19 @@ class SciFiVocabMobileApp:
         self.audio_status_txt.color = color
         self.page.update()
 
-    async def _play_text(self, text: str, rate: str = "-15%"):
+    async def _stop_audio(self):
+        self.play_seq += 1
+        try:
+            await self.audio_player.release()
+        except Exception:
+            pass
+
+    async def _play_text(self, text: str, voice: str = VOICE_EN, rate: str = "-15%"):
         if not text:
             return
-        voice = "en-US-JennyNeural"
+        self.play_seq += 1
+        my_seq = self.play_seq
+
         key = hashlib.md5(f"{voice}_{rate}_{text}".encode("utf-8")).hexdigest()
         filepath = os.path.join(CACHE_DIR, f"{key}.mp3")
 
@@ -306,8 +211,12 @@ class SciFiVocabMobileApp:
                 await communicate.save(filepath)
             except Exception as e:
                 print(f"edge-tts error: {e}\n{traceback.format_exc()}")
-                self._set_audio_badge("[ AUDIO :: OFFLINE / ERR ]", RED_ALERT)
+                if my_seq == self.play_seq:
+                    self._set_audio_badge("[ AUDIO :: OFFLINE / ERR ]", RED_ALERT)
                 return
+
+        if my_seq != self.play_seq:
+            return
 
         if os.path.exists(filepath) and os.path.getsize(filepath) > 0:
             try:
@@ -322,33 +231,33 @@ class SciFiVocabMobileApp:
                     await self.audio_player.play()
                 except Exception:
                     pass
-                tag = "CACHE HIT" if is_cached else "EDGE-TTS OK"
+                tag = "CACHE" if is_cached else "TTS OK"
                 self._set_audio_badge(f"[ AUDIO :: {tag} ]", GREEN_OK)
             except Exception as e:
                 print(f"audio play error: {e}\n{traceback.format_exc()}")
                 self._set_audio_badge("[ AUDIO :: PLAY ERR ]", RED_ALERT)
 
     def _build_ui(self):
-        # 1. 頂部 HUD 狀態列
+        # 1. 頂部 HUD 狀態列（精簡單行）
         self.audio_status_txt = ft.Text(
             "[ AUDIO :: READY ]",
             color=GREEN_OK,
-            size=11,
+            size=10,
             weight=ft.FontWeight.BOLD,
             font_family="monospace",
         )
         header_bar = ft.Container(
             bgcolor="#04070D",
             border=ft.Border.all(1, CYAN_NEON),
-            border_radius=8,
-            padding=ft.Padding.symmetric(horizontal=12, vertical=8),
+            border_radius=6,
+            padding=ft.Padding.symmetric(horizontal=10, vertical=5),
             content=ft.Row(
                 alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
                 controls=[
                     ft.Text(
                         "◈ NEURAL VOCAB HUD",
                         color=CYAN_NEON,
-                        size=13,
+                        size=12,
                         weight=ft.FontWeight.BOLD,
                         font_family="monospace",
                     ),
@@ -357,39 +266,41 @@ class SciFiVocabMobileApp:
             ),
         )
 
-        # 2. 控制參數艙（手機直向響應式排列）
+        # 2. 兩行精簡控制艙（不佔高度，讓一屏完整顯示解析）
         self.start_unit_tf = ft.TextField(
             value="1",
-            width=58,
-            height=38,
-            text_size=13,
+            width=48,
+            height=34,
+            text_size=12,
             text_align=ft.TextAlign.CENTER,
             keyboard_type=ft.KeyboardType.NUMBER,
             color=CYAN_NEON,
             bgcolor=BG_CARD,
             border_color=BORDER_DIM,
-            content_padding=ft.Padding.symmetric(horizontal=6, vertical=4),
+            content_padding=ft.Padding.symmetric(horizontal=4, vertical=2),
+            on_submit=lambda _: self.next_question(),
         )
         self.end_unit_tf = ft.TextField(
             value="60",
-            width=58,
-            height=38,
-            text_size=13,
+            width=48,
+            height=34,
+            text_size=12,
             text_align=ft.TextAlign.CENTER,
             keyboard_type=ft.KeyboardType.NUMBER,
             color=CYAN_NEON,
             bgcolor=BG_CARD,
             border_color=BORDER_DIM,
-            content_padding=ft.Padding.symmetric(horizontal=6, vertical=4),
+            content_padding=ft.Padding.symmetric(horizontal=4, vertical=2),
+            on_submit=lambda _: self.next_question(),
         )
         self.mode_dd = ft.Dropdown(
             value="英中混合",
-            width=135,
-            text_size=13,
+            expand=True,
+            text_size=12,
             color=CYAN_NEON,
             bgcolor=BG_CARD,
             border_color=BORDER_DIM,
-            content_padding=ft.Padding.symmetric(horizontal=10, vertical=4),
+            content_padding=ft.Padding.symmetric(horizontal=8, vertical=2),
             options=[
                 ft.dropdown.Option("英中混合"),
                 ft.dropdown.Option("英選中"),
@@ -402,24 +313,27 @@ class SciFiVocabMobileApp:
             label="自動播音",
             value=True,
             active_color=CYAN_NEON,
-            label_text_style=ft.TextStyle(color=TEXT_MAIN, size=12),
+            label_text_style=ft.TextStyle(color=TEXT_MAIN, size=11),
         )
 
         self.reset_confirm_row = ft.Row(
             visible=False,
             alignment=ft.MainAxisAlignment.END,
+            spacing=6,
             controls=[
-                ft.Text("確定重置所有單字權重？", color=AMBER_HUD, size=12),
+                ft.Text("確定重置權重？", color=AMBER_HUD, size=11),
                 ft.Button(
                     content="確定",
                     bgcolor=RED_ALERT,
                     color="#FFFFFF",
+                    height=30,
                     on_click=self._confirm_reset_weights,
                 ),
                 ft.Button(
                     content="取消",
                     bgcolor=BG_BTN,
                     color=TEXT_MAIN,
+                    height=30,
                     on_click=self._cancel_reset_weights,
                 ),
             ],
@@ -429,46 +343,44 @@ class SciFiVocabMobileApp:
             bgcolor=BG_PANEL,
             border=ft.Border.all(1, BORDER_DIM),
             border_radius=8,
-            padding=10,
+            padding=ft.Padding.symmetric(horizontal=10, vertical=6),
             content=ft.Column(
-                spacing=8,
+                spacing=6,
                 controls=[
                     ft.Row(
-                        alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
-                        wrap=True,
+                        spacing=6,
+                        vertical_alignment=ft.CrossAxisAlignment.CENTER,
                         controls=[
-                            ft.Row(
-                                spacing=6,
-                                vertical_alignment=ft.CrossAxisAlignment.CENTER,
-                                controls=[
-                                    ft.Text("單元", color=TEXT_DIM, size=12, weight=ft.FontWeight.BOLD),
-                                    self.start_unit_tf,
-                                    ft.Text("➔", color=CYAN_NEON, size=14),
-                                    self.end_unit_tf,
-                                ],
-                            ),
+                            ft.Text("單元", color=TEXT_DIM, size=11, weight=ft.FontWeight.BOLD),
+                            self.start_unit_tf,
+                            ft.Text("➔", color=CYAN_NEON, size=12),
+                            self.end_unit_tf,
                             self.mode_dd,
                         ],
                     ),
                     ft.Row(
                         alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
-                        wrap=True,
+                        vertical_alignment=ft.CrossAxisAlignment.CENTER,
                         controls=[
                             self.auto_play_sw,
                             ft.Row(
                                 spacing=6,
                                 controls=[
                                     ft.Button(
+                                        content="📊 弱點",
+                                        bgcolor="#1E3A5F",
+                                        color=CYAN_NEON,
+                                        height=32,
+                                        style=ft.ButtonStyle(padding=ft.Padding.symmetric(horizontal=10, vertical=0)),
+                                        on_click=self._open_weak_view,
+                                    ),
+                                    ft.Button(
                                         content="↺ 重置",
                                         bgcolor=BG_BTN,
                                         color=TEXT_MAIN,
+                                        height=32,
+                                        style=ft.ButtonStyle(padding=ft.Padding.symmetric(horizontal=10, vertical=0)),
                                         on_click=self._ask_reset_weights,
-                                    ),
-                                    ft.Button(
-                                        content="⬆ 匯入TXT",
-                                        bgcolor="#0E7490",
-                                        color="#FFFFFF",
-                                        on_click=self._on_import_txt,
                                     ),
                                 ],
                             ),
@@ -480,11 +392,10 @@ class SciFiVocabMobileApp:
         )
 
         # 3. 遙測數據列
-        self.db_status_txt = ft.Text("", color=TEXT_DIM, size=11, font_family="monospace")
-        self.weight_txt = ft.Text("", color=AMBER_HUD, size=11, weight=ft.FontWeight.BOLD, font_family="monospace")
+        self.db_status_txt = ft.Text("", color=TEXT_DIM, size=10, font_family="monospace")
+        self.weight_txt = ft.Text("", color=AMBER_HUD, size=10, weight=ft.FontWeight.BOLD, font_family="monospace")
         telemetry_row = ft.Row(
             alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
-            wrap=True,
             controls=[self.db_status_txt, self.weight_txt],
         )
 
@@ -492,21 +403,21 @@ class SciFiVocabMobileApp:
         self.unit_tag_txt = ft.Text(
             "[ UNIT 01 ]",
             color=CYAN_NEON,
-            size=11,
+            size=10,
             weight=ft.FontWeight.BOLD,
             font_family="monospace",
         )
         self.dir_tag_txt = ft.Text(
             "EN ➔ ZH",
             color=AMBER_HUD,
-            size=11,
+            size=10,
             weight=ft.FontWeight.BOLD,
             font_family="monospace",
         )
         self.question_txt = ft.Text(
             "INITIALIZING...",
             color="#FFFFFF",
-            size=28,
+            size=26,
             weight=ft.FontWeight.BOLD,
             text_align=ft.TextAlign.CENTER,
         )
@@ -514,11 +425,11 @@ class SciFiVocabMobileApp:
         q_card = ft.Container(
             bgcolor=BG_CARD,
             border=ft.Border.all(1, CYAN_NEON),
-            border_radius=10,
-            padding=14,
+            border_radius=8,
+            padding=ft.Padding.symmetric(horizontal=12, vertical=8),
             content=ft.Column(
                 horizontal_alignment=ft.CrossAxisAlignment.CENTER,
-                spacing=10,
+                spacing=6,
                 controls=[
                     ft.Row(
                         alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
@@ -526,26 +437,27 @@ class SciFiVocabMobileApp:
                             ft.Container(
                                 bgcolor="#0B253A",
                                 border_radius=4,
-                                padding=ft.Padding.symmetric(horizontal=8, vertical=3),
+                                padding=ft.Padding.symmetric(horizontal=6, vertical=2),
                                 content=self.unit_tag_txt,
                             ),
                             self.dir_tag_txt,
                         ],
                     ),
                     ft.Container(
-                        padding=ft.Padding.symmetric(vertical=8),
-                        alignment=ft.Alignment(0, 0),
+                        padding=ft.Padding.symmetric(vertical=4),
+                        alignment=ft.Alignment.CENTER,
                         content=self.question_txt,
                     ),
                     ft.Row(
-                        alignment=ft.MainAxisAlignment.SPACE_EVENLY,
-                        spacing=8,
+                        spacing=6,
                         controls=[
                             ft.Button(
                                 content="🔊 單字",
                                 bgcolor="#0F766E",
                                 color="#FFFFFF",
                                 expand=True,
+                                height=36,
+                                style=ft.ButtonStyle(padding=ft.Padding.symmetric(horizontal=4, vertical=0)),
                                 on_click=self._on_play_word_click,
                             ),
                             ft.Button(
@@ -553,13 +465,17 @@ class SciFiVocabMobileApp:
                                 bgcolor="#1D4ED8",
                                 color="#FFFFFF",
                                 expand=True,
+                                height=36,
+                                style=ft.ButtonStyle(padding=ft.Padding.symmetric(horizontal=4, vertical=0)),
                                 on_click=self._on_play_sentence_click,
                             ),
                             ft.Button(
-                                content="下一題 ➔",
+                                content="下一題 ▶",
                                 bgcolor=CYAN_NEON,
                                 color="#04070D",
                                 expand=True,
+                                height=36,
+                                style=ft.ButtonStyle(padding=ft.Padding.symmetric(horizontal=4, vertical=0)),
                                 on_click=lambda _: self.next_question(),
                             ),
                         ],
@@ -568,21 +484,22 @@ class SciFiVocabMobileApp:
             ),
         )
 
-        # 5. 四維戰術選項區
+        # 5. 四維戰術選項區（橫向撐滿螢幕寬度）
         self.option_texts = []
         self.option_containers = []
         for idx in range(4):
             lbl = ft.Text(
                 "",
                 color=TEXT_MAIN,
-                size=16,
+                size=15,
                 weight=ft.FontWeight.BOLD,
             )
             box = ft.Container(
                 bgcolor=BG_BTN,
                 border=ft.Border.all(1, BORDER_DIM),
                 border_radius=8,
-                padding=ft.Padding.symmetric(horizontal=14, vertical=13),
+                padding=ft.Padding.symmetric(horizontal=12, vertical=9),
+                alignment=ft.Alignment.CENTER_LEFT,
                 ink=True,
                 on_click=lambda _, i=idx: self.page.run_task(self._on_select_option, i),
                 content=lbl,
@@ -590,45 +507,174 @@ class SciFiVocabMobileApp:
             self.option_texts.append(lbl)
             self.option_containers.append(box)
 
-        opts_col = ft.Column(spacing=8, controls=self.option_containers)
+        opts_col = ft.Column(
+            spacing=6,
+            horizontal_alignment=ft.CrossAxisAlignment.STRETCH,
+            controls=self.option_containers,
+        )
 
-        # 6. 戰術解析與拼讀強化終端
+        # 6. 戰術解析與拼讀強化終端（橫向撐滿，一屏內直接顯示）
         self.feedback_title_txt = ft.Text(
             "▶ AWAITING INPUT // 點擊上方選項作答",
             color=TEXT_DIM,
-            size=13,
+            size=12,
             weight=ft.FontWeight.BOLD,
         )
         self.detail_txt = ft.Text(
             "",
             color=AMBER_HUD,
-            size=14,
+            size=13,
             weight=ft.FontWeight.W_600,
         )
         fb_panel = ft.Container(
             bgcolor=BG_PANEL,
             border=ft.Border.all(1, BORDER_DIM),
             border_radius=8,
-            padding=14,
+            padding=ft.Padding.symmetric(horizontal=12, vertical=8),
+            alignment=ft.Alignment.CENTER_LEFT,
             content=ft.Column(
-                spacing=6,
+                spacing=4,
+                horizontal_alignment=ft.CrossAxisAlignment.STRETCH,
                 controls=[self.feedback_title_txt, self.detail_txt],
             ),
         )
 
+        self.quiz_view = ft.Column(
+            spacing=6,
+            horizontal_alignment=ft.CrossAxisAlignment.STRETCH,
+            controls=[
+                header_bar,
+                ctrl_panel,
+                telemetry_row,
+                q_card,
+                opts_col,
+                fb_panel,
+            ],
+        )
+
+        # 7. 弱點單字排行榜畫面
+        self.weak_list_col = ft.Column(
+            spacing=6,
+            horizontal_alignment=ft.CrossAxisAlignment.STRETCH,
+            controls=[],
+        )
+        self.weak_view = ft.Column(
+            visible=False,
+            spacing=8,
+            horizontal_alignment=ft.CrossAxisAlignment.STRETCH,
+            controls=[
+                ft.Container(
+                    bgcolor="#04070D",
+                    border=ft.Border.all(1, AMBER_HUD),
+                    border_radius=6,
+                    padding=ft.Padding.symmetric(horizontal=10, vertical=6),
+                    content=ft.Row(
+                        alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                        controls=[
+                            ft.Text(
+                                "📊 弱點單字排行榜",
+                                color=AMBER_HUD,
+                                size=13,
+                                weight=ft.FontWeight.BOLD,
+                            ),
+                            ft.Button(
+                                content="✕ 返回測驗",
+                                bgcolor=BG_BTN,
+                                color=CYAN_NEON,
+                                height=32,
+                                style=ft.ButtonStyle(padding=ft.Padding.symmetric(horizontal=10, vertical=0)),
+                                on_click=self._close_weak_view,
+                            ),
+                        ],
+                    ),
+                ),
+                self.weak_list_col,
+            ],
+        )
+
         self.page.add(
-            ft.Column(
-                spacing=10,
-                controls=[
-                    header_bar,
-                    ctrl_panel,
-                    telemetry_row,
-                    q_card,
-                    opts_col,
-                    fb_panel,
-                ],
+            ft.SafeArea(
+                content=ft.Container(
+                    padding=ft.Padding.symmetric(horizontal=10, vertical=6),
+                    content=ft.Column(
+                        horizontal_alignment=ft.CrossAxisAlignment.STRETCH,
+                        controls=[self.quiz_view, self.weak_view],
+                    ),
+                )
             )
         )
+
+    def _open_weak_view(self, _):
+        weak_words = self.db.get_weak_words(limit=100)
+        self.weak_list_col.controls.clear()
+
+        if not weak_words:
+            self.weak_list_col.controls.append(
+                ft.Container(
+                    bgcolor=BG_PANEL,
+                    border=ft.Border.all(1, BORDER_DIM),
+                    border_radius=8,
+                    padding=ft.Padding.all(16),
+                    content=ft.Text(
+                        "目前尚無答錯紀錄，繼續保持！",
+                        color=GREEN_OK,
+                        size=14,
+                        text_align=ft.TextAlign.CENTER,
+                    ),
+                )
+            )
+        else:
+            for item in weak_words:
+                word_str = item["word"]
+                self.weak_list_col.controls.append(
+                    ft.Container(
+                        bgcolor=BG_PANEL,
+                        border=ft.Border.all(1, BORDER_DIM),
+                        border_radius=8,
+                        padding=ft.Padding.symmetric(horizontal=10, vertical=8),
+                        content=ft.Row(
+                            alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                            vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                            controls=[
+                                ft.Column(
+                                    spacing=2,
+                                    expand=True,
+                                    controls=[
+                                        ft.Text(
+                                            f"[U{item['unit']:02d}] {word_str}  —  {item['zh_meaning']}",
+                                            color=TEXT_MAIN,
+                                            size=14,
+                                            weight=ft.FontWeight.BOLD,
+                                        ),
+                                        ft.Text(
+                                            f"錯誤 {item['wrong_count']} 次  ·  權重 {item['weight']:.1f}x",
+                                            color=RED_ALERT if item["weight"] >= 4.0 else AMBER_HUD,
+                                            size=11,
+                                        ),
+                                    ],
+                                ),
+                                ft.Button(
+                                    content="🔊",
+                                    bgcolor="#0F766E",
+                                    color="#FFFFFF",
+                                    height=34,
+                                    width=48,
+                                    style=ft.ButtonStyle(padding=ft.Padding.all(0)),
+                                    on_click=lambda _, w=word_str: self.page.run_task(self._play_text, w, VOICE_EN, "-15%"),
+                                ),
+                            ],
+                        ),
+                    )
+                )
+
+        self.quiz_view.visible = False
+        self.weak_view.visible = True
+        self.page.update()
+
+    def _close_weak_view(self, _):
+        self.weak_view.visible = False
+        self.quiz_view.visible = True
+        self.page.update()
 
     def _get_unit_range(self):
         try:
@@ -662,27 +708,6 @@ class SciFiVocabMobileApp:
         self.reset_confirm_row.visible = False
         self.next_question()
 
-    async def _on_import_txt(self, _):
-        files = await self.file_picker.pick_files(
-            allow_multiple=True,
-            allowed_extensions=["txt"],
-            dialog_title="請選擇單元 TXT 檔案（可複選）",
-        )
-        if not files:
-            return
-        paths = [f.path for f in files if getattr(f, "path", None)]
-        if not paths:
-            self.feedback_title_txt.value = "✖ 無法讀取所選檔案路徑"
-            self.feedback_title_txt.color = RED_ALERT
-            self.page.update()
-            return
-        units, words = self.db.import_txt_files(paths)
-        self._refresh_db_status()
-        self.short_term_queue.clear()
-        self.feedback_title_txt.value = f"✔ 已匯入 {units} 個單元，共 {words} 個單字"
-        self.feedback_title_txt.color = GREEN_OK
-        self.next_question()
-
     def _pick_next_item(self, pool):
         due_item = None
         remaining_queue = []
@@ -704,6 +729,8 @@ class SciFiVocabMobileApp:
         return chosen, False
 
     def next_question(self):
+        self.page.run_task(self._stop_audio)
+
         s_unit, e_unit = self._get_unit_range()
         pool = self.db.get_words_in_range(s_unit, e_unit)
 
@@ -711,7 +738,7 @@ class SciFiVocabMobileApp:
             self.question_txt.value = "範圍內無資料"
             self.question_txt.size = 20
             self.question_txt.color = RED_ALERT
-            self.feedback_title_txt.value = f"✖ Unit {s_unit}~{e_unit} 目前無單字，請調整範圍或匯入 TXT。"
+            self.feedback_title_txt.value = f"✖ Unit {s_unit}~{e_unit} 目前無單字，請調整範圍。"
             self.feedback_title_txt.color = RED_ALERT
             self.page.update()
             return
@@ -740,17 +767,17 @@ class SciFiVocabMobileApp:
         if self.current_direction == "EN_TO_ZH":
             self.dir_tag_txt.value = "EN ➔ ZH (英選中)"
             self.question_txt.value = self.current_item["word"]
-            self.question_txt.size = 30
+            self.question_txt.size = 26
             self.question_txt.color = CYAN_NEON
         elif self.current_direction == "ZH_TO_EN":
             self.dir_tag_txt.value = "ZH ➔ EN (中選英)"
             self.question_txt.value = self.current_item["zh_meaning"]
-            self.question_txt.size = 24
+            self.question_txt.size = 22
             self.question_txt.color = "#FFFFFF"
         else:
             self.dir_tag_txt.value = "AUDIO ➔ ZH (純聽音)"
             self.question_txt.value = "🎧 聆聽語音選出中文"
-            self.question_txt.size = 20
+            self.question_txt.size = 18
             self.question_txt.color = AMBER_HUD
 
         distractor_pool = [
@@ -795,8 +822,11 @@ class SciFiVocabMobileApp:
         self.detail_txt.value = ""
         self.page.update()
 
-        if self.auto_play_sw.value and self.current_direction in ("EN_TO_ZH", "AUDIO_TO_ZH"):
-            self.page.run_task(self._play_text, self.current_item["word"], "-15%")
+        if self.auto_play_sw.value:
+            if self.current_direction in ("EN_TO_ZH", "AUDIO_TO_ZH"):
+                self.page.run_task(self._play_text, self.current_item["word"], VOICE_EN, "-15%")
+            else:
+                self.page.run_task(self._play_text, self.current_item["zh_meaning"], VOICE_ZH, "-5%")
 
     async def _on_select_option(self, idx: int):
         if self.answered_current or idx >= len(self.current_options):
@@ -822,32 +852,32 @@ class SciFiVocabMobileApp:
                 self.option_texts[i].color = RED_ALERT
 
         if is_correct:
-            self.feedback_title_txt.value = f"✔ VERIFIED // 正解！權重調整為 {new_weight:.1f}x"
+            self.feedback_title_txt.value = f"✔ VERIFIED // 正解！權重 {new_weight:.1f}x"
             self.feedback_title_txt.color = GREEN_OK
         else:
-            self.feedback_title_txt.value = f"✖ MISMATCH // 誤選！權重拉升至 {new_weight:.1f}x（2～4題內重測）"
+            self.feedback_title_txt.value = f"✖ MISMATCH // 誤選！權重 {new_weight:.1f}x（2～4題內重測）"
             self.feedback_title_txt.color = RED_ALERT
 
         clean_spell = self.current_item["spelling"].strip("[] ")
         self.detail_txt.value = (
-            f"單字拼讀：{self.current_item['word']}  [ {clean_spell} ]  ➔  {self.current_item['zh_meaning']}\n"
-            f"英文例句：{self.current_item['en_sentence']}\n"
-            f"中文例句：{self.current_item['zh_sentence']}"
+            f"{self.current_item['word']}  [ {clean_spell} ]  ➔  {self.current_item['zh_meaning']}\n"
+            f"EN: {self.current_item['en_sentence']}\n"
+            f"ZH: {self.current_item['zh_sentence']}"
         )
         self.weight_txt.value = f"W: {new_weight:.1f}x"
         self.weight_txt.color = RED_ALERT if new_weight >= 4.0 else AMBER_HUD
         self.page.update()
 
         if self.auto_play_sw.value and self.current_direction == "ZH_TO_EN":
-            await self._play_text(self.current_item["word"], "-15%")
+            await self._play_text(self.current_item["word"], VOICE_EN, "-15%")
 
     async def _on_play_word_click(self, _):
         if self.current_item:
-            await self._play_text(self.current_item["word"], "-15%")
+            await self._play_text(self.current_item["word"], VOICE_EN, "-15%")
 
     async def _on_play_sentence_click(self, _):
         if self.current_item:
-            await self._play_text(self.current_item["en_sentence"], "-10%")
+            await self._play_text(self.current_item["en_sentence"], VOICE_EN, "-10%")
 
 
 def main(page: ft.Page):
