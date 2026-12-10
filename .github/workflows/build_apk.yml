@@ -37,7 +37,7 @@ jobs:
 
       - name: Build Android APK
         run: |
-          flet build apk --split-per-abi --verbose
+          flet build apk --split-per-abi --yes --verbose
 
       - name: Upload APK Artifacts
         uses: actions/upload-artifact@v4
