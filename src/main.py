@@ -265,7 +265,7 @@ class SciFiVocabMobileApp:
         self.page.title = "NEURAL VOCAB HUD // CORE-60"
         self.page.bgcolor = BG_VOID
         self.page.theme_mode = ft.ThemeMode.DARK
-        self.page.padding = ft.padding.symmetric(horizontal=12, vertical=10)
+        self.page.padding = ft.Padding.symmetric(horizontal=12, vertical=10)
         self.page.scroll = ft.ScrollMode.AUTO
 
         self.db = VocabDatabase()
@@ -339,9 +339,9 @@ class SciFiVocabMobileApp:
         )
         header_bar = ft.Container(
             bgcolor="#04070D",
-            border=ft.border.all(1, CYAN_NEON),
+            border=ft.Border.all(1, CYAN_NEON),
             border_radius=8,
-            padding=ft.padding.symmetric(horizontal=12, vertical=8),
+            padding=ft.Padding.symmetric(horizontal=12, vertical=8),
             content=ft.Row(
                 alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
                 controls=[
@@ -368,7 +368,7 @@ class SciFiVocabMobileApp:
             color=CYAN_NEON,
             bgcolor=BG_CARD,
             border_color=BORDER_DIM,
-            content_padding=ft.padding.symmetric(horizontal=6, vertical=4),
+            content_padding=ft.Padding.symmetric(horizontal=6, vertical=4),
         )
         self.end_unit_tf = ft.TextField(
             value="60",
@@ -380,7 +380,7 @@ class SciFiVocabMobileApp:
             color=CYAN_NEON,
             bgcolor=BG_CARD,
             border_color=BORDER_DIM,
-            content_padding=ft.padding.symmetric(horizontal=6, vertical=4),
+            content_padding=ft.Padding.symmetric(horizontal=6, vertical=4),
         )
         self.mode_dd = ft.Dropdown(
             value="英中混合",
@@ -389,14 +389,14 @@ class SciFiVocabMobileApp:
             color=CYAN_NEON,
             bgcolor=BG_CARD,
             border_color=BORDER_DIM,
-            content_padding=ft.padding.symmetric(horizontal=10, vertical=4),
+            content_padding=ft.Padding.symmetric(horizontal=10, vertical=4),
             options=[
                 ft.dropdown.Option("英中混合"),
                 ft.dropdown.Option("英選中"),
                 ft.dropdown.Option("中選英"),
                 ft.dropdown.Option("純聽音選義"),
             ],
-            on_change=lambda _: self.next_question(),
+            on_select=lambda _: self.next_question(),
         )
         self.auto_play_sw = ft.Switch(
             label="自動播音",
@@ -427,7 +427,7 @@ class SciFiVocabMobileApp:
 
         ctrl_panel = ft.Container(
             bgcolor=BG_PANEL,
-            border=ft.border.all(1, BORDER_DIM),
+            border=ft.Border.all(1, BORDER_DIM),
             border_radius=8,
             padding=10,
             content=ft.Column(
@@ -513,7 +513,7 @@ class SciFiVocabMobileApp:
 
         q_card = ft.Container(
             bgcolor=BG_CARD,
-            border=ft.border.all(1, CYAN_NEON),
+            border=ft.Border.all(1, CYAN_NEON),
             border_radius=10,
             padding=14,
             content=ft.Column(
@@ -526,14 +526,14 @@ class SciFiVocabMobileApp:
                             ft.Container(
                                 bgcolor="#0B253A",
                                 border_radius=4,
-                                padding=ft.padding.symmetric(horizontal=8, vertical=3),
+                                padding=ft.Padding.symmetric(horizontal=8, vertical=3),
                                 content=self.unit_tag_txt,
                             ),
                             self.dir_tag_txt,
                         ],
                     ),
                     ft.Container(
-                        padding=ft.padding.symmetric(vertical=8),
+                        padding=ft.Padding.symmetric(vertical=8),
                         alignment=ft.Alignment(0, 0),
                         content=self.question_txt,
                     ),
@@ -580,9 +580,9 @@ class SciFiVocabMobileApp:
             )
             box = ft.Container(
                 bgcolor=BG_BTN,
-                border=ft.border.all(1, BORDER_DIM),
+                border=ft.Border.all(1, BORDER_DIM),
                 border_radius=8,
-                padding=ft.padding.symmetric(horizontal=14, vertical=13),
+                padding=ft.Padding.symmetric(horizontal=14, vertical=13),
                 ink=True,
                 on_click=lambda _, i=idx: self.page.run_task(self._on_select_option, i),
                 content=lbl,
@@ -607,7 +607,7 @@ class SciFiVocabMobileApp:
         )
         fb_panel = ft.Container(
             bgcolor=BG_PANEL,
-            border=ft.border.all(1, BORDER_DIM),
+            border=ft.Border.all(1, BORDER_DIM),
             border_radius=8,
             padding=14,
             content=ft.Column(
@@ -785,7 +785,7 @@ class SciFiVocabMobileApp:
                 self.option_texts[i].value = f"[{labels[i]}]  {disp_text}"
                 self.option_texts[i].color = TEXT_MAIN
                 self.option_containers[i].bgcolor = BG_BTN
-                self.option_containers[i].border = ft.border.all(1, BORDER_DIM)
+                self.option_containers[i].border = ft.Border.all(1, BORDER_DIM)
                 self.option_containers[i].visible = True
             else:
                 self.option_containers[i].visible = False
@@ -814,11 +814,11 @@ class SciFiVocabMobileApp:
         for i, opt in enumerate(self.current_options):
             if opt["id"] == self.current_item["id"]:
                 self.option_containers[i].bgcolor = GREEN_BG
-                self.option_containers[i].border = ft.border.all(1, GREEN_OK)
+                self.option_containers[i].border = ft.Border.all(1, GREEN_OK)
                 self.option_texts[i].color = GREEN_OK
             elif i == idx and not is_correct:
                 self.option_containers[i].bgcolor = RED_BG
-                self.option_containers[i].border = ft.border.all(1, RED_ALERT)
+                self.option_containers[i].border = ft.Border.all(1, RED_ALERT)
                 self.option_texts[i].color = RED_ALERT
 
         if is_correct:
