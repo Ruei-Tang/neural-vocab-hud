@@ -1,5 +1,7 @@
-import os
+import asyncio
+import datetime
 import hashlib
+import os
 import random
 import shutil
 import sqlite3
@@ -46,7 +48,7 @@ TEXT_DIM = "#7F9CF5"       # 戰術副標文字
 
 
 class VocabDatabase:
-    """管理 60 單元題庫與錯誤加權記憶的 SQLite 資料庫"""
+    """管理題庫、錯誤加權、設定記憶與每日統計的 SQLite 資料庫"""
 
     def __init__(self, db_path=DB_PATH):
         self.db_path = db_path
@@ -76,7 +78,54 @@ class VocabDatabase:
                     UNIQUE(unit, word)
                 )
             """)
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS settings (
+                    key TEXT PRIMARY KEY,
+                    value TEXT NOT NULL
+                )
+            """)
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS daily_stats (
+                    date_str TEXT PRIMARY KEY,
+                    total INTEGER DEFAULT 0,
+                    correct INTEGER DEFAULT 0
+                )
+            """)
             conn.commit()
+
+    def get_setting(self, key: str, default: str = "") -> str:
+        with sqlite3.connect(self.db_path) as conn:
+            row = conn.execute("SELECT value FROM settings WHERE key = ?", (key,)).fetchone()
+            return row[0] if row else default
+
+    def set_setting(self, key: str, value: str):
+        with sqlite3.connect(self.db_path) as conn:
+            conn.execute(
+                "INSERT INTO settings (key, value) VALUES (?, ?) "
+                "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                (key, str(value)),
+            )
+            conn.commit()
+
+    def record_today_answer(self, is_correct: bool):
+        today = datetime.date.today().isoformat()
+        inc_ok = 1 if is_correct else 0
+        with sqlite3.connect(self.db_path) as conn:
+            conn.execute(
+                "INSERT INTO daily_stats (date_str, total, correct) VALUES (?, 1, ?) "
+                "ON CONFLICT(date_str) DO UPDATE SET "
+                "total = total + 1, correct = correct + ?",
+                (today, inc_ok, inc_ok),
+            )
+            conn.commit()
+
+    def get_today_stats(self):
+        today = datetime.date.today().isoformat()
+        with sqlite3.connect(self.db_path) as conn:
+            row = conn.execute(
+                "SELECT total, correct FROM daily_stats WHERE date_str = ?", (today,)
+            ).fetchone()
+            return (row[0], row[1]) if row else (0, 0)
 
     def load_sample_data_if_empty(self):
         with sqlite3.connect(self.db_path) as conn:
@@ -101,6 +150,49 @@ class VocabDatabase:
         with sqlite3.connect(self.db_path) as conn:
             row = conn.execute("SELECT MIN(unit), MAX(unit), COUNT(*) FROM vocab").fetchone()
             return (row[0] or 1), (row[1] or 60), (row[2] or 0)
+
+    def merge_external_db(self, src_db_path: str):
+        """合併外部 .db 題庫至主資料庫，若單元編號重疊則自動接續在現有最大單元之後（如 61, 62...）"""
+        with sqlite3.connect(src_db_path) as src_conn:
+            tbl = src_conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='table' AND name='vocab'"
+            ).fetchone()
+            if not tbl:
+                raise ValueError("所選檔案不包含 vocab 資料表")
+
+            src_rows = src_conn.execute(
+                "SELECT unit, word, spelling, zh_meaning, en_sentence, zh_sentence "
+                "FROM vocab WHERE word != '' AND zh_meaning != ''"
+            ).fetchall()
+
+        if not src_rows:
+            return 0, 0, 0, 0
+
+        with sqlite3.connect(self.db_path) as dst_conn:
+            cur_max = dst_conn.execute("SELECT MAX(unit) FROM vocab").fetchone()[0] or 0
+            src_min = min(r[0] for r in src_rows)
+            offset = (cur_max - src_min + 1) if (cur_max > 0 and src_min <= cur_max) else 0
+
+            added_words = 0
+            mapped_units = set()
+            for unit, word, spelling, zh_meaning, en_sentence, zh_sentence in src_rows:
+                new_unit = int(unit) + offset
+                cur = dst_conn.execute(
+                    """
+                    INSERT OR IGNORE INTO vocab
+                        (unit, word, spelling, zh_meaning, en_sentence, zh_sentence)
+                    VALUES (?, ?, ?, ?, ?, ?)
+                    """,
+                    (new_unit, word, spelling or "", zh_meaning, en_sentence or "", zh_sentence or ""),
+                )
+                if cur.rowcount > 0:
+                    added_words += 1
+                    mapped_units.add(new_unit)
+            dst_conn.commit()
+
+        if not mapped_units:
+            return 0, 0, 0, 0
+        return len(mapped_units), added_words, min(mapped_units), max(mapped_units)
 
     def get_words_in_range(self, start_unit, end_unit):
         with sqlite3.connect(self.db_path) as conn:
@@ -158,7 +250,7 @@ class SciFiVocabMobileApp:
 
     def __init__(self, page: ft.Page):
         self.page = page
-        self.page.title = "NEURAL VOCAB HUD // CORE-60"
+        self.page.title = "NEURAL VOCAB HUD // CORE"
         self.page.bgcolor = BG_VOID
         self.page.theme_mode = ft.ThemeMode.DARK
         self.page.padding = ft.Padding.all(0)
@@ -174,13 +266,37 @@ class SciFiVocabMobileApp:
         self.answered_current = False
         self.current_options = []
         self.play_seq = 0
+        self.feedback_seq = 0
 
         self.audio_player = fta.Audio(autoplay=True, volume=1.0)
+        self.haptic = ft.HapticFeedback()
         self.page.services.append(self.audio_player)
+        self.page.services.append(self.haptic)
+        self.file_picker = ft.FilePicker()
 
         self._build_ui()
+        self._load_saved_settings()
         self._refresh_db_status()
         self.next_question()
+
+    def _load_saved_settings(self):
+        min_u, max_u, _ = self.db.get_unit_bounds()
+        saved_start = self.db.get_setting("start_unit", str(min_u))
+        saved_end = self.db.get_setting("end_unit", str(max_u))
+        saved_mode = self.db.get_setting("mode", "英中混合")
+        saved_auto = self.db.get_setting("auto_play", "1")
+
+        self.start_unit_tf.value = saved_start
+        self.end_unit_tf.value = saved_end
+        if saved_mode in ("英中混合", "英選中", "中選英", "純聽音選義"):
+            self.mode_dd.value = saved_mode
+        self.auto_play_sw.value = saved_auto == "1"
+
+    def _save_settings(self):
+        self.db.set_setting("start_unit", (self.start_unit_tf.value or "1").strip())
+        self.db.set_setting("end_unit", (self.end_unit_tf.value or "60").strip())
+        self.db.set_setting("mode", self.mode_dd.value or "英中混合")
+        self.db.set_setting("auto_play", "1" if self.auto_play_sw.value else "0")
 
     def _set_audio_badge(self, msg: str, color: str):
         self.audio_status_txt.value = msg
@@ -237,8 +353,50 @@ class SciFiVocabMobileApp:
                 print(f"audio play error: {e}\n{traceback.format_exc()}")
                 self._set_audio_badge("[ AUDIO :: PLAY ERR ]", RED_ALERT)
 
+    async def _flash_feedback(self, is_correct: bool):
+        """心理學高對比短時視覺與觸覺反饋：答對翠綠大圈 0.65s / 答錯警示紅叉 0.85s"""
+        self.feedback_seq += 1
+        my_seq = self.feedback_seq
+
+        try:
+            if is_correct:
+                await self.haptic.light_impact()
+            else:
+                await self.haptic.heavy_impact()
+        except Exception:
+            pass
+
+        if is_correct:
+            self.feedback_badge.bgcolor = "#D9062E22"
+            self.feedback_badge.border = ft.Border.all(10, GREEN_OK)
+            self.feedback_badge.shadow = ft.BoxShadow(
+                spread_radius=4,
+                blur_radius=26,
+                color=GREEN_OK,
+            )
+            self.feedback_icon.visible = False
+            duration = 0.65
+        else:
+            self.feedback_badge.bgcolor = "#D92D0A14"
+            self.feedback_badge.border = ft.Border.all(6, RED_ALERT)
+            self.feedback_badge.shadow = ft.BoxShadow(
+                spread_radius=4,
+                blur_radius=26,
+                color=RED_ALERT,
+            )
+            self.feedback_icon.visible = True
+            duration = 0.85
+
+        self.feedback_overlay.opacity = 1.0
+        self.page.update()
+
+        await asyncio.sleep(duration)
+        if my_seq == self.feedback_seq:
+            self.feedback_overlay.opacity = 0.0
+            self.page.update()
+
     def _build_ui(self):
-        # 1. 頂部 HUD 狀態列（精簡單行）
+        # 1. 頂部 HUD 狀態列
         self.audio_status_txt = ft.Text(
             "[ AUDIO :: READY ]",
             color=GREEN_OK,
@@ -266,10 +424,10 @@ class SciFiVocabMobileApp:
             ),
         )
 
-        # 2. 兩行精簡控制艙
+        # 2. 兩行精簡控制艙（自動存檔＋離開鈕）
         self.start_unit_tf = ft.TextField(
             value="1",
-            width=46,
+            width=48,
             height=32,
             text_size=12,
             text_align=ft.TextAlign.CENTER,
@@ -278,11 +436,12 @@ class SciFiVocabMobileApp:
             bgcolor=BG_CARD,
             border_color=BORDER_DIM,
             content_padding=ft.Padding.symmetric(horizontal=4, vertical=2),
-            on_submit=lambda _: self.next_question(),
+            on_change=lambda _: self._save_settings(),
+            on_submit=lambda _: self._on_unit_submit(),
         )
         self.end_unit_tf = ft.TextField(
             value="60",
-            width=46,
+            width=48,
             height=32,
             text_size=12,
             text_align=ft.TextAlign.CENTER,
@@ -291,7 +450,8 @@ class SciFiVocabMobileApp:
             bgcolor=BG_CARD,
             border_color=BORDER_DIM,
             content_padding=ft.Padding.symmetric(horizontal=4, vertical=2),
-            on_submit=lambda _: self.next_question(),
+            on_change=lambda _: self._save_settings(),
+            on_submit=lambda _: self._on_unit_submit(),
         )
         self.mode_dd = ft.Dropdown(
             value="英中混合",
@@ -307,13 +467,14 @@ class SciFiVocabMobileApp:
                 ft.dropdown.Option("中選英"),
                 ft.dropdown.Option("純聽音選義"),
             ],
-            on_select=lambda _: self.next_question(),
+            on_select=lambda _: self._on_mode_change(),
         )
         self.auto_play_sw = ft.Switch(
             label="自動播音",
             value=True,
             active_color=CYAN_NEON,
             label_text_style=ft.TextStyle(color=TEXT_MAIN, size=11),
+            on_change=lambda _: self._save_settings(),
         )
 
         self.reset_confirm_row = ft.Row(
@@ -364,14 +525,14 @@ class SciFiVocabMobileApp:
                         controls=[
                             self.auto_play_sw,
                             ft.Row(
-                                spacing=6,
+                                spacing=5,
                                 controls=[
                                     ft.Button(
                                         content="📊 弱點",
                                         bgcolor="#1E3A5F",
                                         color=CYAN_NEON,
                                         height=30,
-                                        style=ft.ButtonStyle(padding=ft.Padding.symmetric(horizontal=10, vertical=0)),
+                                        style=ft.ButtonStyle(padding=ft.Padding.symmetric(horizontal=8, vertical=0)),
                                         on_click=self._open_weak_view,
                                     ),
                                     ft.Button(
@@ -379,8 +540,17 @@ class SciFiVocabMobileApp:
                                         bgcolor=BG_BTN,
                                         color=TEXT_MAIN,
                                         height=30,
-                                        style=ft.ButtonStyle(padding=ft.Padding.symmetric(horizontal=10, vertical=0)),
+                                        style=ft.ButtonStyle(padding=ft.Padding.symmetric(horizontal=8, vertical=0)),
                                         on_click=self._ask_reset_weights,
+                                    ),
+                                    ft.Button(
+                                        content="⏻",
+                                        bgcolor="#3B0D18",
+                                        color="#FF5252",
+                                        height=30,
+                                        width=38,
+                                        style=ft.ButtonStyle(padding=ft.Padding.all(0)),
+                                        on_click=self._exit_app,
                                     ),
                                 ],
                             ),
@@ -391,7 +561,7 @@ class SciFiVocabMobileApp:
             ),
         )
 
-        # 3. 遙測數據列
+        # 3. 遙測數據列（含今日刷題進度）
         self.db_status_txt = ft.Text("", color=TEXT_DIM, size=10, font_family="monospace")
         self.weight_txt = ft.Text("", color=AMBER_HUD, size=10, weight=ft.FontWeight.BOLD, font_family="monospace")
         telemetry_row = ft.Row(
@@ -484,7 +654,46 @@ class SciFiVocabMobileApp:
             ),
         )
 
-        # 5. 四維戰術選項區（橫向撐滿螢幕寬度）
+        # 上半部堆疊區：控制區 + 遙測列 + 題目卡，上方覆蓋大圈／大叉即時回饋浮層
+        self.feedback_icon = ft.Icon(
+            ft.Icons.CLOSE_ROUNDED,
+            size=108,
+            color=RED_ALERT,
+            visible=False,
+        )
+        self.feedback_badge = ft.Container(
+            width=148,
+            height=148,
+            border_radius=74,
+            alignment=ft.Alignment.CENTER,
+            bgcolor="#D9062E22",
+            border=ft.Border.all(10, GREEN_OK),
+            content=self.feedback_icon,
+        )
+        self.feedback_overlay = ft.Container(
+            left=0,
+            right=0,
+            top=0,
+            bottom=0,
+            alignment=ft.Alignment.CENTER,
+            opacity=0.0,
+            animate_opacity=180,
+            ignore_interactions=True,
+            content=self.feedback_badge,
+        )
+
+        upper_stack = ft.Stack(
+            controls=[
+                ft.Column(
+                    spacing=5,
+                    horizontal_alignment=ft.CrossAxisAlignment.STRETCH,
+                    controls=[ctrl_panel, telemetry_row, q_card],
+                ),
+                self.feedback_overlay,
+            ]
+        )
+
+        # 5. 四維戰術選項區（橫向撐滿）
         self.option_texts = []
         self.option_containers = []
         for idx in range(4):
@@ -564,15 +773,15 @@ class SciFiVocabMobileApp:
             horizontal_alignment=ft.CrossAxisAlignment.STRETCH,
             controls=[
                 header_bar,
-                ctrl_panel,
-                telemetry_row,
-                q_card,
+                upper_stack,
                 opts_col,
                 fb_panel,
             ],
         )
 
-        # 7. 弱點單字排行榜畫面
+        # 7. 弱點排行榜與題庫擴充畫面
+        self.db_manage_info_txt = ft.Text("", color=TEXT_MAIN, size=12)
+        self.import_status_txt = ft.Text("", color=GREEN_OK, size=12, visible=False)
         self.weak_list_col = ft.Column(
             spacing=6,
             horizontal_alignment=ft.CrossAxisAlignment.STRETCH,
@@ -592,7 +801,7 @@ class SciFiVocabMobileApp:
                         alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
                         controls=[
                             ft.Text(
-                                "📊 弱點單字排行榜",
+                                "📊 弱點排行 & 題庫擴充",
                                 color=AMBER_HUD,
                                 size=13,
                                 weight=ft.FontWeight.BOLD,
@@ -605,6 +814,27 @@ class SciFiVocabMobileApp:
                                 style=ft.ButtonStyle(padding=ft.Padding.symmetric(horizontal=10, vertical=0)),
                                 on_click=self._close_weak_view,
                             ),
+                        ],
+                    ),
+                ),
+                ft.Container(
+                    bgcolor=BG_CARD,
+                    border=ft.Border.all(1, CYAN_NEON),
+                    border_radius=8,
+                    padding=ft.Padding.symmetric(horizontal=12, vertical=10),
+                    content=ft.Column(
+                        spacing=6,
+                        horizontal_alignment=ft.CrossAxisAlignment.STRETCH,
+                        controls=[
+                            self.db_manage_info_txt,
+                            ft.Button(
+                                content="📥 匯入 .db 擴充題庫（自動接續單元編號）",
+                                bgcolor="#0E7490",
+                                color="#FFFFFF",
+                                height=36,
+                                on_click=self._on_import_db,
+                            ),
+                            self.import_status_txt,
                         ],
                     ),
                 ),
@@ -624,7 +854,63 @@ class SciFiVocabMobileApp:
             )
         )
 
+    def _on_unit_submit(self):
+        self._save_settings()
+        self.next_question()
+
+    def _on_mode_change(self):
+        self._save_settings()
+        self.next_question()
+
+    async def _exit_app(self, _):
+        self._save_settings()
+        await self._stop_audio()
+        os._exit(0)
+
+    async def _on_import_db(self, _):
+        files = await self.file_picker.pick_files(
+            allow_multiple=False,
+            allowed_extensions=["db", "sqlite", "sqlite3"],
+            dialog_title="請選擇要合併擴充的 .db 題庫檔",
+        )
+        if not files:
+            return
+        src_path = getattr(files[0], "path", None)
+        if not src_path or not os.path.exists(src_path):
+            self.import_status_txt.value = "✖ 無法存取所選檔案路徑"
+            self.import_status_txt.color = RED_ALERT
+            self.import_status_txt.visible = True
+            self.page.update()
+            return
+
+        try:
+            units, words, u_min, u_max = self.db.merge_external_db(src_path)
+            if words == 0:
+                self.import_status_txt.value = "ℹ 未新增任何單字（檔案內容為空或皆已存在）"
+                self.import_status_txt.color = AMBER_HUD
+            else:
+                self.import_status_txt.value = (
+                    f"✔ 成功擴充 {units} 個單元（Unit {u_min}~{u_max}），共新增 {words} 字！"
+                )
+                self.import_status_txt.color = GREEN_OK
+                self.end_unit_tf.value = str(u_max)
+                self._save_settings()
+            self.import_status_txt.visible = True
+            self._refresh_db_status()
+            min_u, max_u, total = self.db.get_unit_bounds()
+            self.db_manage_info_txt.value = f"目前題庫：Unit {min_u:02d} ~ {max_u:02d}（共 {total} 字）"
+            self.page.update()
+        except Exception as e:
+            self.import_status_txt.value = f"✖ 匯入失敗：{e}"
+            self.import_status_txt.color = RED_ALERT
+            self.import_status_txt.visible = True
+            self.page.update()
+
     def _open_weak_view(self, _):
+        min_u, max_u, total = self.db.get_unit_bounds()
+        self.db_manage_info_txt.value = f"目前題庫：Unit {min_u:02d} ~ {max_u:02d}（共 {total} 字）"
+        self.import_status_txt.visible = False
+
         weak_words = self.db.get_weak_words(limit=100)
         self.weak_list_col.controls.clear()
 
@@ -697,21 +983,28 @@ class SciFiVocabMobileApp:
         self.page.update()
 
     def _get_unit_range(self):
+        min_u, max_u, _ = self.db.get_unit_bounds()
         try:
-            s = int(self.start_unit_tf.value or 1)
+            s = int(self.start_unit_tf.value or min_u)
         except ValueError:
-            s = 1
+            s = min_u
         try:
-            e = int(self.end_unit_tf.value or 60)
+            e = int(self.end_unit_tf.value or max_u)
         except ValueError:
-            e = 60
-        s = max(1, min(60, s))
-        e = max(1, min(60, e))
+            e = max_u
+        s = max(min_u, min(max_u, s))
+        e = max(min_u, min(max_u, e))
         return min(s, e), max(s, e)
 
     def _refresh_db_status(self):
         min_u, max_u, total = self.db.get_unit_bounds()
-        self.db_status_txt.value = f"DB // {total} 字 (Unit {min_u:02d}~{max_u:02d})"
+        today_total, today_ok = self.db.get_today_stats()
+        if today_total > 0:
+            acc = round(today_ok * 100 / today_total)
+            today_str = f" · 今日 {today_total}題 ({acc}%)"
+        else:
+            today_str = " · 今日 0題"
+        self.db_status_txt.value = f"DB // {total}字 (U{min_u}~{max_u}){today_str}"
         self.page.update()
 
     def _ask_reset_weights(self, _):
@@ -859,9 +1152,12 @@ class SciFiVocabMobileApp:
         is_correct = chosen["id"] == self.current_item["id"]
 
         new_weight = self.db.update_weight(self.current_item["id"], is_correct)
+        self.db.record_today_answer(is_correct)
         if not is_correct:
             delay = random.randint(2, 4)
             self.short_term_queue.append((self.current_item, delay))
+
+        self.page.run_task(self._flash_feedback, is_correct)
 
         for i, opt in enumerate(self.current_options):
             if opt["id"] == self.current_item["id"]:
@@ -890,11 +1186,12 @@ class SciFiVocabMobileApp:
 
         self.weight_txt.value = f"W: {new_weight:.1f}x"
         self.weight_txt.color = RED_ALERT if new_weight >= 4.0 else AMBER_HUD
-        self.page.update()
+        self._refresh_db_status()
 
         if self.auto_play_sw.value:
             combo_text = (
                 f"{self.current_item['word']}。 "
+                f"{clean_spell}。 "
                 f"{self.current_item['en_sentence']}。 "
                 f"{self.current_item['zh_sentence']}"
             )
