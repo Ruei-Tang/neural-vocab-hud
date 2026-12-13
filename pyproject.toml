@@ -17,7 +17,7 @@ build-backend = "setuptools.build_meta"
 
 [tool.flet]
 org = "com.neuralvocab.hud"
-product = "Neural Vocab HUD"
+product = "英語測驗複習"
 company = "CORE-60"
 copyright = "Neural Vocab HUD"
 
